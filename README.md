@@ -1,110 +1,149 @@
-# SynthMotion: Pose-Conditioned Video Generation (Ashutosh Kumar)
+# SynthMotion: Making New Training Videos from Body Poses
 
-ECE 649 Generative AI, Fall 2026 — Dr. Willie McClinton
+**Ashutosh Kumar** · ECE 649 Generative AI, Fall 2026 · Dr. Willie McClinton
 
-This repository is my individual part of our team project, SynthMotion (my slides: 8–16). I worked on pose
-extraction, generating new training videos from those poses, checking that the motion is kept, and training model C.
+This is my part of our team project, SynthMotion (my slides: 8–16).
+I made new training videos by copying the body movement from real videos and changing everything else.
 
-![Original clip, skeleton and generated video](examples/running_original_pose_generated.gif)
+![Original clip, stick figure and new video](examples/running_original_pose_generated.gif)
 
-## The idea
+*Left: a real video. Middle: the stick figure I take from it. Right: the new video made from that stick figure.*
 
-Action-recognition models trained on a small dataset like KTH tend to learn the background instead of the movement.
-So I take a real KTH clip, extract the person's pose in every frame with MediaPipe, and turn it into an OpenPose
-skeleton. Stable Diffusion 1.5 with ControlNet (OpenPose) and AnimateLCM then generates a new video that follows the
-same skeleton, with a different person, place and lighting. Since the motion doesn't change, the label stays the same.
-I then run MediaPipe again on each new video to check the motion really survived, and train VideoMAE (model C) on
-the real clips plus the generated ones.
+---
+
+## In one minute
+
+- **The problem:** an action-recognition model trained on a few videos often learns the background, not the movement.
+- **My idea:** keep the movement, change the person, clothes, place and light. The action stays the same, so the
+  label (walking, jogging, running) stays correct. No new labelling needed.
+- **What I did:**
+  1. Found the body in every frame of a real video with **MediaPipe**.
+  2. Turned it into a **stick figure**.
+  3. Made a new video that follows the stick figure with **Stable Diffusion + ControlNet + AnimateLCM**.
+  4. **Checked** that the new video really moves the same way.
+  5. **Trained model C** (VideoMAE) on the real videos plus the new ones.
+- **Main result:** the new videos keep the movement. **91.5%** of body joints match the original, compared with
+  74.8% for a different video of the same action.
 
 ```
-Real KTH clip ─► MediaPipe pose ─► OpenPose skeleton ─► SD 1.5 + ControlNet + AnimateLCM ─► new video
-160×120 grey     33 landmarks      18 joints, 512×384    6 steps, guidance 1.5                16 frames
-                                                                  │
-                        pose check (PCK) ◄── re-detect pose ◄─────┴─► quality check ─► train model C
+Real video ─► find the body ─► stick figure ─► make a new video ─► check the movement ─► train model C
+(KTH, grey)   (MediaPipe)      (18 joints)     (SD + ControlNet      (same joints?)        (VideoMAE)
+                                                + AnimateLCM)
 ```
+
+---
 
 ## Results
 
 | What I measured | Result | Slide |
 |---|---|---|
-| Frames where a pose was found (walking / jogging / running) | 80.1% (85.7 / 82.9 / 71.9) | 10 |
-| Videos generated · average time per video · peak GPU memory | 300 · 21.2 s · 7.52 GB | 12 |
-| Same skeleton with 4 different prompts (aligned PCK) | 96.9% | 14 |
-| Motion kept: aligned PCK, own source vs control | **91.5% vs 74.8%** | 15 |
-| Clips that beat their control at the strict limit | 97.7% | 15 |
-| Model C test accuracy, seeds 0 / 1 / 2 | 93.04 / 95.22 / 78.26% (mean 88.84 ± 9.23) | 16 |
+| Frames where the body was found (walking / jogging / running) | 80.1% (85.7 / 82.9 / 71.9) | 10 |
+| New videos made · time per video · GPU memory | 300 · 21 seconds · 7.5 GB | 12 |
+| Same stick figure with 4 different prompts: joints that match | 96.9% | 14 |
+| Joints that match the original vs a different video | **91.5% vs 74.8%** | 15 |
+| New videos closer to their own original than to a different one (strict check) | 97.7% | 15 |
+| Model C accuracy, 3 training runs (seeds 0 / 1 / 2) | 93.0 / 95.2 / 78.3% (average 88.8%) | 16 |
 
-**One skeleton, four scenes.** The prompt changes the person, clothes, place and light, while the body follows the
-same skeleton:
+### One stick figure, four scenes
 
-![Same skeleton, four prompts](results/figures/fig3_same_pose_different_prompts.png)
+The prompt changes the person, clothes, place and light. The body still follows the same stick figure.
 
-**Does the motion survive?** I re-detect the pose in every generated video and count how many joints land close to
-the source joint (PCK). As a control, I score the same video against a different source clip of the same action, so a
-high score can't just come from "all runners look alike":
+![Same stick figure, four prompts](results/figures/fig3_same_pose_different_prompts.png)
 
-![Pose fidelity](results/figures/presentation/pose_fidelity_pck.png)
+### Does the movement stay the same?
 
-**Model C.** Most mistakes are between jogging and running, which mainly differ in speed. Each row shows where the
-clips of one true action went, with the 3 seeds pooled; A_real and B_conv are the same recipe without generated
-videos, trained on my split for reference:
+I find the body again in every new video and count how many joints are close to the original (this is called
+**PCK**). To be fair, I also compare each new video with a *different* video of the same action. The new videos match
+their own original much better.
+
+![Movement check](results/figures/presentation/pose_fidelity_pck.png)
+
+### Model C
+
+Most mistakes are between **jogging and running**, because they look almost the same; only the speed is different.
+Each row shows where the videos of one action ended up (all 3 runs together). A_real and B_conv are the same model
+without my new videos, for comparison.
 
 ![Confusion matrices](results/training/figures/confusion_matrices.png)
 
-Seed 2 was the weak run: validation picked an early checkpoint (update 150, decided by just 2 of 150 validation clips)
-that called 37 of 52 jogging clips "running". Training longer reached 93.0%. My takeaway was to fix the checkpoint
-rule before looking at test results.
+**What happened with run 3 (seed 2):** it stopped too early. The model picked a checkpoint at step 150, chosen by
+only 2 validation videos, and it called 37 of 52 jogging videos "running". When I let it train longer, it reached
+93.0%. **What I learned:** decide how to pick the checkpoint *before* looking at the test results.
 
-## What's in here
+---
+
+## Key words in simple terms
+
+| Word | What it means here |
+|---|---|
+| **MediaPipe** | A Google tool that finds 33 body points (head, shoulders, knees…) in a picture |
+| **Stick figure / skeleton** | The body points joined by lines; it shows the pose without the person |
+| **Stable Diffusion** | An AI that draws a realistic picture from a text prompt |
+| **ControlNet** | An add-on that makes Stable Diffusion follow the stick figure, so the pose is copied |
+| **AnimateLCM** | An add-on that keeps all frames consistent (same person, smooth movement) and makes it fast |
+| **PCK** | The share of body joints in the new video that are close to the same joints in the original |
+| **VideoMAE** | The video model that recognises the action (walking, jogging, running) |
+| **Seed** | A number that controls the randomness; different seeds give slightly different runs |
+| **Checkpoint** | A saved copy of the model during training |
+
+---
+
+## What's in this folder
 
 ```
 code/
-  extract_pose.py      rebuilds the real clips and runs MediaPipe pose extraction
-  generate_videos.py   generates the new videos (SD 1.5 + ControlNet + AnimateLCM)
-  evaluate.py          pose check (PCK), tables, figures, and the slide check
-  train_model_c.py     trains model C and summarises the runs
-  common.py            shared helpers
-  config.yaml          all settings in one place (prompts, generation, training)
+  extract_pose.py      cuts the real clips and finds the body (MediaPipe)
+  generate_videos.py   makes the new videos
+  evaluate.py          checks the movement, makes tables and figures, checks my slide numbers
+  train_model_c.py     trains model C and shows its results
+  common.py            small shared helpers
+  config.yaml          all settings in one place (prompts, video settings, training)
   run_pipeline.ps1/.sh runs everything in order
 examples/              GIFs and videos of the results
-results/               tables, figures, training results, samples, and full_results.zip (all saved outputs)
+results/               tables, figures, training results, samples, full_results.zip (all saved outputs)
 ```
 
-## Setup
+---
 
-I used Python 3.11. Open a terminal in the repository folder:
+## Step 1 — Set up (once)
+
+You need **Python 3.11**. Open a terminal in this folder and run:
 
 ```bash
 python -m venv .venv
-.venv\Scripts\activate          # on Linux/macOS: source .venv/bin/activate
+.venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
 pip install numpy pandas scipy matplotlib opencv-python "imageio[ffmpeg]" pyyaml tqdm
 python -m zipfile -e results/full_results.zip results
 ```
 
-The last line unpacks my saved outputs (poses, generation records, quality check, training runs).
+- Line 1 makes a clean Python environment for this project.
+- Line 2 turns it on (you will see `(.venv)` in the terminal).
+- Line 3 installs the packages.
+- Line 4 unpacks my saved results.
 
-## Checking my results (no GPU needed, ~5 minutes)
+---
+
+## Step 2 — Check my results (no GPU, about 5 minutes)
 
 ```bash
 cd code
 python evaluate.py slides
 ```
 
-This recomputes every number on my slides from the saved files. You should see:
+This recalculates every number on my slides from the saved files. The end should look like this:
 
 ```
 [PASS] slide 10  frames with a detected pose, all training clips    80.1%
 [PASS] slide 12  generated clips                                     300
 [PASS] slide 14  aligned PCK@0.5 on the 12 same-pose clips           96.9%
 [PASS] slide 15  aligned PCK@0.5: own source vs control              91.5% vs 74.8%
-[PASS] slide 15  clips that beat their control at the strict limit   97.7%
 [PASS] slide 16  model C test accuracy, seeds 0 / 1 / 2              93.0 / 95.2 / 78.3
 [PASS] slide 16  seed 2: jogging clips predicted as running          37/52
 ...
 39 of 39 slide numbers match the saved results.
 ```
 
-Then model C for each seed:
+To see model C's results for each run:
 
 ```bash
 python train_model_c.py summary
@@ -119,33 +158,37 @@ python train_model_c.py summary
 Mean ± sample SD over 3 seeds:  accuracy 88.84 ± 9.23 %   macro-F1 85.80 ± 13.19 %
 ```
 
-And `python evaluate.py fidelity` recomputes the PCK scores from the saved re-detected poses, giving the same values.
+To recalculate the movement check: `python evaluate.py fidelity` (it gives the same numbers again).
 
-## Looking at the outputs yourself
+---
 
-After unpacking, everything is plain `.npz`, `.npy`, `.csv` and `.jsonl` files. For example, from the `code` folder:
+## Step 3 — Look at the files yourself (optional)
+
+All outputs are normal files (`.npz`, `.npy`, `.csv`, `.jsonl`). From the `code` folder:
 
 ```python
 import json
 import numpy as np
 import pandas as pd
 
-# The pose MediaPipe found in a real clip: frames x 33 landmarks x (x, y, z, visibility)
+# Body points in a real video: frames x 33 points x (x, y, depth, visibility)
 pose = np.load("../results/outputs/pose/person04_running_d4_w2.npz")
-print(pose["landmarks"].shape)
+print(pose["landmarks"].shape)                       # (18, 33, 4)
 
-# How well each generated video kept its motion
+# How well the new videos kept the movement, per action
 fid = pd.read_csv("../results/outputs/synthetic/animatediff/pose_fidelity.csv")
 print(fid.groupby("action")[["pck_aligned", "control_pck_aligned"]].mean())
 
-# The record of one generated video: source clip, prompt and seed
+# The recipe of one new video: which real video, which prompt, which seed
 record = json.loads(open("../results/outputs/synthetic/animatediff/provenance.jsonl").readline())
 print(record["source_clip_id"], "|", record["prompt"], "| seed", record["seed"])
 ```
 
-## Running the whole pipeline (NVIDIA GPU, 8 GB, ~2.5 hours)
+---
 
-I ran this on an RTX 5060 laptop GPU (8 GB). Install PyTorch with CUDA and the rest of the packages:
+## Step 4 — Run everything from the start (NVIDIA GPU, about 2.5 hours)
+
+I used an **RTX 5060 laptop GPU (8 GB)**. First install PyTorch and the other packages:
 
 ```bash
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
@@ -153,88 +196,86 @@ pip install -r requirements.txt
 ```
 
 Download `walking.zip`, `jogging.zip` and `running.zip` from the [KTH dataset page](https://www.csc.kth.se/cvap/actions/)
-and unzip them into `data/walking`, `data/jogging` and `data/running`. Then run everything:
+and unzip them into `data/walking`, `data/jogging` and `data/running`. Then run:
 
 ```bash
 cd code
-powershell -ExecutionPolicy Bypass -File run_pipeline.ps1     # on Linux/macOS: bash run_pipeline.sh
+powershell -ExecutionPolicy Bypass -File run_pipeline.ps1     # Linux/macOS: bash run_pipeline.sh
 ```
 
 Or one step at a time:
 
-```bash
-python extract_pose.py --make-clips          # 1. cut the real clips (same clips and split as my run)
-python extract_pose.py                       # 2. MediaPipe pose extraction
-python generate_videos.py                    # 3. generate the 300 videos (~1.8 h)
-python generate_videos.py --same-pose-demo   # 3b. one skeleton, four prompts
-python evaluate.py fidelity                  # 3c. check the motion (PCK)
-python evaluate.py results                   # 3d. tables, figures and example videos
-```
+| Command | What it does | Time |
+|---|---|---|
+| `python extract_pose.py --make-clips` | cuts the real clips (same clips as my run) | ~2 min |
+| `python extract_pose.py` | finds the body in every training clip | ~10 min |
+| `python generate_videos.py` | makes the 300 new videos | ~1.8 h |
+| `python generate_videos.py --same-pose-demo` | one stick figure, four prompts | ~5 min |
+| `python evaluate.py fidelity` | checks the movement | ~1 min |
+| `python evaluate.py results` | makes the tables, figures and example videos | ~3 min |
 
-The models download automatically the first time. If something stops halfway, just run the same command again —
-finished work is skipped. Every video is saved with its source clip, prompt and seed in `provenance.jsonl`, so the
-same videos come out again (my check regenerated a clip bit-identically).
+Good to know:
+- The AI models **download by themselves** the first time.
+- If something stops, **run the same command again**; finished work is skipped.
+- Every new video is saved with its real video, prompt and seed, so **the same videos come out again**.
+- To try your own ideas, change the people, places or lighting in `code/config.yaml`, or make a small new set:
+  `python generate_videos.py --budget 30 --tag new`
 
-To try your own settings, change the actors, backgrounds or lighting in `code/config.yaml`, or make a new small set:
+---
 
-```bash
-python generate_videos.py --budget 30 --tag new                         # 30 new videos
-python generate_videos.py --budget 30 --conditioning-scale 0.5 --tag cs0.5    # weaker pose control
-```
-
-## Training model C (GPU)
+## Step 5 — Train model C (GPU, about 3 minutes per run)
 
 ```bash
-python train_model_c.py train --seed 0 --out ../results/training/runs_new    # then --seed 1 and --seed 2
+python train_model_c.py train --seed 0 --out ../results/training/runs_new     # then --seed 1 and --seed 2
 python train_model_c.py summary --runs ../results/training/runs_new
 ```
 
-Model C uses the same recipe as models A and B (VideoMAE-Small, 400 AdamW updates, batch 8, lr 5e-5). The only
-difference is the data: 562 real clips plus the 218 generated clips that passed the quality check. Each run takes
-about 3 minutes. Retrained numbers can differ a little from mine because GPU training isn't fully deterministic.
+Model C uses the **same training settings** as the team's models A and B. The only difference is the data:
+562 real videos **plus 218 of my new videos** that passed the quality check. A new run can give slightly different
+numbers, because GPU training is a little random.
 
-## Applications
+---
 
-The same idea — keep the motion, change the appearance — is useful beyond this class project:
+## Where this can be useful
 
-- **Data augmentation for small video datasets.** New labelled training videos without recording or labelling
-  anything by hand, for gesture, sports or exercise recognition.
-- **Reducing background bias.** Showing a model the same action in many scenes pushes it to learn the movement,
-  not the setting it was recorded in.
-- **Privacy.** A recorded person can be replaced by a generated one with the same motion, so a dataset can be shared
-  without showing real people.
-- **Fitness and rehabilitation.** One reference movement can be shown with many body types, clothes and places.
-- **Testing robustness.** Generated scenes (night, snow, indoor) can test how a trained model behaves in conditions
-  that are missing from the real data.
-- **Motion check as a tool.** The PCK check works for any pose-conditioned generator, to measure whether it really
-  follows the input motion.
+- **More training data for free:** new labelled videos without filming or labelling, e.g. for sports, gestures or
+  exercise.
+- **Less background bias:** the same action in many places teaches a model the movement, not the place.
+- **Privacy:** replace a real person with a made-up one who moves the same way, so a dataset can be shared safely.
+- **Fitness and physiotherapy:** show one exercise with many body types, clothes and places.
+- **Testing models:** create hard conditions (night, snow, indoors) that are missing from real data.
+- **The movement check itself:** PCK can test any pose-guided video generator.
 
-## Limitations and next steps
+---
 
-- Model C was tested on 230 clips, while the team's baselines used 432, so the comparison on slide 24 is descriptive
-  rather than direct. The next step is to test all models on the same clips.
-- Model C changes a lot between seeds; more seeds and a fixed checkpoint rule would make it more reliable.
-- The pose check is harder on the small grey frames than on the colour frames (35 vs 7 one-sided failures), and dark
-  scenes and dark clothing make it harder too.
+## Limits and next steps
+
+- Model C was tested on 230 videos, but the team's models A and B on 432, so the comparison on slide 24 is only a
+  rough one. **Next:** test all models on the same videos.
+- Model C changes a lot between runs. **Next:** more runs and a fixed rule for picking the checkpoint.
+- Finding the body is harder in small grey frames, dark scenes and dark clothes. **Next:** check in colour or at a
+  higher resolution.
+
+---
 
 ## Notes
 
-- The quality check (`qc.csv`) was done by Ziyi and the original clip split by Milan. Their outputs are included in
-  `full_results.zip` so my code runs on its own. Everything else here is my own work.
-- The KTH videos and the model weights are not included; they are downloaded as described above.
+- The quality check (`qc.csv`) was done by my teammate Ziyi and the first clip split by Milan. Their results are
+  included in `full_results.zip`, so my code runs on its own. Everything else here is my own work.
+- The KTH videos and the AI model files are not included; they download as described above.
 
 ## If something goes wrong
 
 | Problem | What to do |
 |---|---|
-| `results/outputs not found` | Run `python -m zipfile -e results/full_results.zip results` from the repository folder |
-| `ModuleNotFoundError` | Activate `.venv` and run the `pip install` commands again |
-| `torch.cuda.is_available()` prints `False` | Reinstall PyTorch with the `cu128` command and update the NVIDIA driver |
-| `CUDA out of memory` | Close other programs using the GPU; generation needs about 7.5 GB |
+| `results/outputs not found` | Run `python -m zipfile -e results/full_results.zip results` in the main folder |
+| `ModuleNotFoundError` | Turn on `.venv` and run the `pip install` lines again |
+| `torch.cuda.is_available()` says `False` | Reinstall PyTorch with the `cu128` line and update the NVIDIA driver |
+| `CUDA out of memory` | Close other programs that use the GPU (it needs about 7.5 GB) |
 | Training says `skip (already done)` | Add `--out ../results/training/runs_new` |
 
 ## References
 
-KTH dataset (Schüldt et al., ICPR 2004) · Stable Diffusion (Rombach et al., CVPR 2022) · ControlNet (Zhang et al.,
-ICCV 2023) · AnimateDiff (Guo et al., ICLR 2024) · AnimateLCM (Wang et al., 2024) · VideoMAE (Tong et al., NeurIPS
-2022) · MediaPipe (Lugaresi et al., 2019)
+KTH dataset (Schüldt et al., 2004) · Stable Diffusion (Rombach et al., 2022) · ControlNet (Zhang et al., 2023) ·
+AnimateDiff (Guo et al., 2024) · AnimateLCM (Wang et al., 2024) · VideoMAE (Tong et al., 2022) · MediaPipe
+(Lugaresi et al., 2019)
